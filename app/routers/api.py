@@ -155,6 +155,19 @@ async def generate_image_async(
     files: list[UploadFile] = File([])
 ):
     """异步图像生成API - 立即返回任务ID，支持1个并发处理"""
+    if os.getenv("REQUIRE_INTERNAL_TOKEN", "false").strip().lower() in {"1", "true", "yes", "on"}:
+        import hmac as _hmac
+        expected_token = os.getenv("AI_ENGINE_INTERNAL_SECRET", "").strip()
+        provided_token = request.headers.get("X-Internal-Token", "").strip()
+        if not expected_token or not provided_token or not _hmac.compare_digest(provided_token, expected_token):
+            return JSONResponse(
+                {
+                    "error": "unauthorized",
+                    "message": "Direct generation access is disabled. Route requests through the Shopify App proxy.",
+                },
+                status_code=401,
+            )
+
     client_ip = get_request_client_ip(request)
     rate_limit = await generate_request_limiter.check(client_ip)
     if not rate_limit.allowed:
@@ -672,9 +685,19 @@ async def process_r2_upload_background(
         # watermarked preview. Discover the generated original on disk so
         # order/email links can use the same CDN path without exposing source
         # uploads or changing the storefront task-status response.
+        task_info = task_manager.get_task(task_id)
+        shop_domain = (
+            str(task_info.params.get("shop_domain") or "").strip()
+            if task_info and isinstance(task_info.params, dict)
+            else ""
+        )
         task_image_files = await get_output_files_async(task_dir, task_id)
         mapping = await asyncio.to_thread(
-            upload_public_task_images, task_id, task_dir, task_image_files
+            upload_public_task_images,
+            task_id,
+            task_dir,
+            task_image_files,
+            shop_domain=shop_domain,
         )
         if not mapping:
             return
@@ -732,10 +755,21 @@ async def save_generated_image_outputs(task_id: str, task_dir: str, image_url: s
     try:
         loop = asyncio.get_running_loop()
         from app.services.watermark_settings import runtime_config
-        watermark_source = runtime_config().LOGO_PATH
-        if not os.path.isfile(watermark_source):
-            raise FileNotFoundError(f"水印 Logo 文件不存在: {watermark_source}")
-        await loop.run_in_executor(None, add_logo_watermark, original_file, watermark_file)
+        task_info = task_manager.get_task(task_id)
+        shop_domain = (
+            str(task_info.params.get("shop_domain") or "").strip()
+            if task_info and isinstance(task_info.params, dict)
+            else ""
+        )
+        wm_config = runtime_config(shop_domain=shop_domain)
+        if getattr(wm_config, "WATERMARK_MODE", "image") != "text":
+            watermark_source = wm_config.LOGO_PATH
+            if not os.path.isfile(watermark_source):
+                raise FileNotFoundError(f"水印 Logo 文件不存在: {watermark_source}")
+        await loop.run_in_executor(
+            None,
+            lambda: add_logo_watermark(original_file, watermark_file, config=wm_config),
+        )
         return [f"/taskfile/{task_id}/{os.path.basename(watermark_file)}"]
     except Exception as exc:
         for suffix in ("_temp1.png", "_temp2.png", "_temp_final.png"):
@@ -783,7 +817,14 @@ async def process_upscale_background(task_id: str, task_dir: str, params: dict):
             if dl_ok:
                 # 为放大图片添加水印（水印文件不包含算法值）
                 upscaled_watermark_path = os.path.join(task_dir, "output_reference_upscaled_2x_watermark.png")
-                await loop.run_in_executor(None, add_logo_watermark, upscale_output_path, upscaled_watermark_path)
+                from app.services.watermark_settings import runtime_config
+                upscale_wm_config = runtime_config(shop_domain=str(params.get("shop_domain") or "").strip())
+                await loop.run_in_executor(
+                    None,
+                    lambda: add_logo_watermark(
+                        upscale_output_path, upscaled_watermark_path, config=upscale_wm_config
+                    ),
+                )
                 
                 # 保存放大任务信息 - 修正：使用 main_input_filename
                 save_upscale_task_info(

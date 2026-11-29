@@ -375,6 +375,85 @@ def add_corner_label(
     image.save(output_image_path)
     print(f"左上角标识添加完成: {output_image_path}")
 
+def _load_bundled_font(font_size: int):
+    font_size = max(12, int(font_size))
+    candidates = [
+        WatermarkConfig.DEFAULT_FONT_PATH,
+        os.path.join(os.path.dirname(__file__), "..", "..", "assets", "ARIAL.TTF"),
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            try:
+                return ImageFont.truetype(path, font_size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def _render_text_tile_image(text: str, target_width: int, color=(31, 41, 55, 255)) -> Image.Image:
+    """Render a crisp transparent RGBA image of text sized to target_width."""
+    label = (text or WatermarkConfig.DEFAULT_TEXT or "Paintingify").strip()
+    target_width = max(40, int(target_width))
+    font_size = max(16, round(target_width * 0.22))
+    font = _load_bundled_font(font_size)
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    bbox = probe.textbbox((0, 0), label, font=font)
+    measured_w = max(1, bbox[2] - bbox[0])
+    # Fit font size so text width closely matches target_width
+    fitted_size = max(12, round(font_size * (target_width / measured_w)))
+    font = _load_bundled_font(fitted_size)
+    bbox = probe.textbbox((0, 0), label, font=font)
+    text_w = max(1, bbox[2] - bbox[0])
+    text_h = max(1, bbox[3] - bbox[1])
+    pad = max(6, round(fitted_size * 0.18))
+    canvas = Image.new("RGBA", (text_w + pad * 2, text_h + pad * 2), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    draw.text((pad - bbox[0], pad - bbox[1]), label, font=font, fill=color)
+    return canvas
+
+
+def _add_brand_text(
+    input_image_path: str,
+    output_image_path: str,
+    text: str,
+    scale: float = 0.3,
+    opacity: float = 0.8,
+    margin: int | None = None,
+):
+    """Render a subtle bottom-right brand text badge onto input_image_path."""
+    margin = margin or WatermarkConfig.BRAND_LOGO_MARGIN
+    image = Image.open(input_image_path).convert("RGBA")
+    img_w, img_h = image.size
+    target_w = max(80, int(img_w * scale))
+    label = (text or "Paintingify").strip()
+    alpha = max(0, min(255, round(255 * opacity)))
+    shadow_alpha = max(0, min(255, round(110 * opacity)))
+
+    font_size = max(18, round(target_w * 0.19))
+    font = _load_bundled_font(font_size)
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    bbox = draw.textbbox((0, 0), label, font=font)
+    text_w = bbox[2] - bbox[0]
+    text_h = bbox[3] - bbox[1]
+    if text_w > target_w and text_w > 0:
+        font_size = max(14, round(font_size * (target_w / text_w)))
+        font = _load_bundled_font(font_size)
+        bbox = draw.textbbox((0, 0), label, font=font)
+        text_w = bbox[2] - bbox[0]
+        text_h = bbox[3] - bbox[1]
+
+    x = max(margin, img_w - text_w - margin) - bbox[0]
+    y = max(margin, img_h - text_h - margin) - bbox[1]
+    draw.text((x + 2, y + 2), label, font=font, fill=(0, 0, 0, shadow_alpha))
+    draw.text((x, y), label, font=font, fill=(255, 255, 255, alpha))
+
+    result = Image.alpha_composite(image, overlay)
+    if output_image_path.lower().endswith((".jpg", ".jpeg")):
+        result = result.convert("RGB")
+    result.save(output_image_path)
+
+
 def add_logo_watermark(input_image_path, output_image_path, logo_path=None, step=None, angle=None, blend_mode=None, resize_scale=None, config=None):
     from app.services.watermark_settings import runtime_config
     WatermarkConfig = config or runtime_config()
@@ -386,20 +465,29 @@ def add_logo_watermark(input_image_path, output_image_path, logo_path=None, step
     resize_scale = resize_scale or WatermarkConfig.get_resize_scale()
     
     image = Image.open(input_image_path).convert("RGBA")
-    logo = Image.open(logo_path).convert("RGBA")
     tiled_logo_width = max(
         1,
         round(WatermarkConfig.TILED_LOGO_WIDTH * WatermarkConfig.TILED_LOGO_SCALE),
     )
-    if WatermarkConfig.STYLE != "center" and logo.width > tiled_logo_width:
-        tiled_logo_height = max(
-            1,
-            round(logo.height * tiled_logo_width / logo.width),
-        )
-        logo = logo.resize(
-            (tiled_logo_width, tiled_logo_height),
-            Image.Resampling.LANCZOS,
-        )
+    watermark_mode = getattr(WatermarkConfig, "WATERMARK_MODE", "image")
+    shop_fallback_name = (
+        getattr(WatermarkConfig, "SHOP_DOMAIN", "").split(".")[0].upper()
+        or "Paintingify"
+    )
+    if watermark_mode == "text":
+        wm_text = getattr(WatermarkConfig, "WATERMARK_TEXT", "").strip() or shop_fallback_name
+        logo = _render_text_tile_image(wm_text, tiled_logo_width)
+    else:
+        logo = Image.open(logo_path).convert("RGBA")
+        if WatermarkConfig.STYLE != "center" and logo.width > tiled_logo_width:
+            tiled_logo_height = max(
+                1,
+                round(logo.height * tiled_logo_width / logo.width),
+            )
+            logo = logo.resize(
+                (tiled_logo_width, tiled_logo_height),
+                Image.Resampling.LANCZOS,
+            )
     if WatermarkConfig.STYLE != "center":
         # Apply a global opacity to image-based tiled watermarks. The previous
         # code only varied the source PNG alpha around 100%, leaving opaque
@@ -512,11 +600,25 @@ def add_logo_watermark(input_image_path, output_image_path, logo_path=None, step
     else:
         shutil.copyfile(temp_path1, temp_path2)
     
-    # 添加右下角品牌logo
+    # 添加右下角品牌logo或品牌文字
     temp_path_final = output_image_path.replace(".png", "_temp_final.png")
     if WatermarkConfig.BRAND_ENABLED and WatermarkConfig.BRAND_LOGO_OPACITY > 0:
-        add_brand_logo(temp_path2, temp_path_final, logo_path=WatermarkConfig.BRAND_LOGO_PATH,
-                       scale=WatermarkConfig.BRAND_LOGO_SCALE, opacity=WatermarkConfig.BRAND_LOGO_OPACITY)
+        brand_mode = getattr(WatermarkConfig, "BRAND_MODE", "image")
+        if brand_mode == "text":
+            brand_text = (
+                getattr(WatermarkConfig, "BRAND_TEXT", "").strip()
+                or shop_fallback_name
+            )
+            _add_brand_text(
+                temp_path2,
+                temp_path_final,
+                text=brand_text,
+                scale=WatermarkConfig.BRAND_LOGO_SCALE,
+                opacity=WatermarkConfig.BRAND_LOGO_OPACITY,
+            )
+        else:
+            add_brand_logo(temp_path2, temp_path_final, logo_path=WatermarkConfig.BRAND_LOGO_PATH,
+                           scale=WatermarkConfig.BRAND_LOGO_SCALE, opacity=WatermarkConfig.BRAND_LOGO_OPACITY)
     else:
         shutil.copyfile(temp_path2, temp_path_final)
     

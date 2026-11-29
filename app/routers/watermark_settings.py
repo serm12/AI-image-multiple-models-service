@@ -1,6 +1,8 @@
 from app.services.i18n import render as _i18n, Message as _i18n_message
+import hmac
 import io
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -13,6 +15,83 @@ from app.services.security import require_admin_login
 from app.services import watermark_settings as settings
 
 router = APIRouter(prefix='/admin/watermark', dependencies=[Depends(require_admin_login)])
+internal_router = APIRouter(prefix='/internal/shops', tags=['internal-shop-settings'])
+
+
+def _verify_internal_token(request: Request):
+    expected = os.getenv('AI_ENGINE_INTERNAL_SECRET', '').strip()
+    if not expected:
+        raise HTTPException(503, 'AI_ENGINE_INTERNAL_SECRET is not configured on AI engine')
+    provided = request.headers.get('X-Internal-Token', '').strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(401, 'Invalid internal token')
+
+
+@internal_router.get('/{shop_domain}/watermark-settings')
+def read_shop_watermark_settings(shop_domain: str, request: Request, response: Response):
+    _verify_internal_token(request)
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        slug = settings.normalize_shop_slug(shop_domain)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+    loaded = settings.load_shop_settings(slug)
+    return {
+        'shop': slug,
+        'exists': loaded is not None,
+        'settings': (loaded or settings.default_settings()).model_dump(),
+    }
+
+
+@internal_router.post('/{shop_domain}/watermark-settings')
+async def sync_shop_watermark_settings(shop_domain: str, request: Request):
+    """Receive per-shop watermark settings & optional PNG assets from Shopify App Worker."""
+    _verify_internal_token(request)
+    try:
+        slug = settings.normalize_shop_slug(shop_domain)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+
+    form = await request.form(max_files=2, max_fields=32, max_part_size=6 * 1024 * 1024)
+    try:
+        values = json.loads(str(form.get('settings', '{}')))
+        if not isinstance(values, dict):
+            raise ValueError('settings must be a JSON object')
+        # Never trust raw asset filenames from client
+        values.pop('watermark_asset', None)
+        values.pop('brand_asset', None)
+
+        current = settings.load_shop_settings(slug) or settings.default_settings()
+        clear_watermark = str(form.get('clear_watermark', '')).lower() == 'true'
+        clear_brand = str(form.get('clear_brand', '')).lower() == 'true'
+
+        merged = {
+            **values,
+            'watermark_asset': '' if clear_watermark else current.watermark_asset,
+            'brand_asset': '' if clear_brand else current.brand_asset,
+        }
+        result = settings.WatermarkSettings.model_validate(merged)
+
+        for field in ('watermark', 'brand'):
+            upload = form.get(field)
+            if upload is not None and getattr(upload, 'filename', ''):
+                content = await upload.read(5 * 1024 * 1024 + 1)
+                name = await run_in_threadpool(settings.store_shop_asset, slug, content)
+                setattr(result, field + '_asset', name)
+
+        await run_in_threadpool(settings.save_shop_settings, slug, result)
+        return {
+            'ok': True,
+            'shop': slug,
+            'watermark_mode': result.watermark_mode,
+            'brand_mode': result.brand_mode,
+            'has_watermark_asset': bool(result.watermark_asset),
+            'has_brand_asset': bool(result.brand_asset),
+        }
+    except (ValueError, ValidationError) as error:
+        raise HTTPException(400, f'Invalid watermark settings: {str(error)[:350]}') from None
+    finally:
+        await form.close()
 
 
 def settings_page():

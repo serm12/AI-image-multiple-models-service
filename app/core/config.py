@@ -659,6 +659,9 @@ class ArtStyleEnum(str, Enum):
     digital_paint_glossy = 'digital_paint_glossy'
     bright_cartoon_adventure = 'bright_cartoon_adventure'
     style_3d_cartoon_doll = '3d_cartoon_doll'
+    line_art = 'line_art'
+    pop_art = 'pop_art'
+    impressionism = 'impressionism'
 
     @classmethod
     def _missing_(cls, value):
@@ -731,6 +734,9 @@ STYLE_PRESETS = {
     'digital_paint_glossy': ('数字高光肖像 - 精准五官、自然肤色和细腻高光', 'Render as a polished digital portrait with smooth brushwork, dimensional lighting and restrained highlights. Preserve facial likeness and original skin tone with a painted finish'),
     'bright_cartoon_adventure': ('亮丽卡通冒险 - 明快配色、欢乐氛围和电影光影', 'Render as a colorful 3D animated adventure with a cheerful mood, a cohesive bright palette and cinematic lighting. Use balanced character proportions and recognizable features, with colors suited to the requested setting'),
     '3d_cartoon_doll': ('3D卡通娃娃 - 圆润造型、柔和乙烯基材质和玩具质感', 'Render as a collectible 3D vinyl cartoon doll with rounded stylized proportions, smooth toy surfaces and glossy eyes. Preserve distinguishing features of reference subjects within the doll design'),
+    'line_art': ('极简线稿 - 干净利落的黑色连续线条与留白艺术纸底', 'Render as a minimalist continuous black ink line art illustration on warm off-white fine art paper with clean elegant strokes and generous negative space. Retain recognizable subject features'),
+    'pop_art': ('现代波普 - 高饱和度撞色、半调网点与鲜明漫画轮廓', 'Render as vibrant modern pop art with bold graphic contrast, vivid color-blocking, halftone dot texture and crisp ink outlines. Keep reference subjects clearly recognizable'),
+    'impressionism': ('莫奈印象派 - 斑驳阳光、柔美粉彩与可见厚涂笔触', 'Render as a luminous Monet-inspired impressionist oil painting with dappled sunlight, soft pastel harmonies and visible painterly brushwork on canvas. Preserve recognizable subject features'),
 }
 
 STYLE_PROMPTS = {

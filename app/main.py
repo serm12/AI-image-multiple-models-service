@@ -118,6 +118,8 @@ app.include_router(admin_router)
 from app.routers.language_settings import router as language_settings_router, LanguageMiddleware
 app.include_router(language_settings_router)
 app.add_middleware(LanguageMiddleware)
+from app.routers.watermark_settings import internal_router as internal_watermark_router
+app.include_router(internal_watermark_router)
 app.include_router(shopify_router)
 
 if APIConfig.REPLICATE_API_TOKEN:
