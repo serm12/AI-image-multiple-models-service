@@ -352,6 +352,7 @@ async def generate_image_async(
             prompt=final_prompt,
             api_provider=effective_provider,
             flux_model_variant=flux_model_variant.value,
+            shop_domain=params["shop_domain"],
             estimated_time="60-180秒"
         )
         
@@ -685,12 +686,8 @@ async def process_r2_upload_background(
         # watermarked preview. Discover the generated original on disk so
         # order/email links can use the same CDN path without exposing source
         # uploads or changing the storefront task-status response.
-        task_info = task_manager.get_task(task_id)
-        shop_domain = (
-            str(task_info.params.get("shop_domain") or "").strip()
-            if task_info and isinstance(task_info.params, dict)
-            else ""
-        )
+        task_info = task_manager.get_task(task_id) or {}
+        shop_domain = task_info.get("shop_domain", "")
         task_image_files = await get_output_files_async(task_dir, task_id)
         mapping = await asyncio.to_thread(
             upload_public_task_images,
@@ -755,12 +752,8 @@ async def save_generated_image_outputs(task_id: str, task_dir: str, image_url: s
     try:
         loop = asyncio.get_running_loop()
         from app.services.watermark_settings import runtime_config
-        task_info = task_manager.get_task(task_id)
-        shop_domain = (
-            str(task_info.params.get("shop_domain") or "").strip()
-            if task_info and isinstance(task_info.params, dict)
-            else ""
-        )
+        task_info = task_manager.get_task(task_id) or {}
+        shop_domain = task_info.get("shop_domain", "")
         wm_config = runtime_config(shop_domain=shop_domain)
         if getattr(wm_config, "WATERMARK_MODE", "image") != "text":
             watermark_source = wm_config.LOGO_PATH
